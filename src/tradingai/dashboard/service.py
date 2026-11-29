@@ -53,6 +53,7 @@ from tradingai.research import ml_feature_candidate_validation as candidate_vali
 from tradingai.research import ml_feature_diagnostics as feature_diagnostics_core
 from tradingai.research import ml_feature_engineering as feature_core
 from tradingai.research import ml_feature_evidence_chain as evidence_chain_core
+from tradingai.research import ml_feature_scale_normalization_research as scale_core
 from tradingai.research import ml_feature_selection as selection_core
 from tradingai.research import ml_feature_selection_evidence as binding_core
 from tradingai.research import ml_feature_stability_research as stability_core
@@ -1092,6 +1093,30 @@ def feature_stability_research_view(root: Path | None = None) -> dict[str, Any]:
             "Investigación descriptiva: no entrena, no predice y no persiste artefactos.",
             "Solo se analiza el segmento de entrenamiento; sin etiquetas ni métricas de validación/test.",
             "Las propuestas son hipótesis, no candidatos autorizados para SPE1.",
+        ),
+    }
+
+
+def feature_scale_normalization_view(root: Path | None = None) -> dict[str, Any]:
+    """Descriptive scale vs relative-behaviour summary; strictly read-only."""
+
+    return {
+        "current": scale_core.scale_normalization_summary(root=root or store_root()),
+        "stored": [],
+        "identity": {
+            "investigation_version": scale_core.INVESTIGATION_VERSION,
+            "classifications": [
+                scale_core.SCALE_DRIVEN_DRIFT,
+                scale_core.RELATIVE_BEHAVIOR_DRIFT,
+                scale_core.MIXED_DRIFT,
+                scale_core.INSUFFICIENT_EVIDENCE,
+                scale_core.STATUS_NOT_VERIFIABLE,
+            ],
+        },
+        "limitations": (
+            "Investigación descriptiva: no entrena, no predice y no persiste artefactos.",
+            "Una feature más estable estadísticamente no es necesariamente más predictiva.",
+            "Las variantes normalizadas son hipótesis, no candidatos autorizados.",
         ),
     }
 

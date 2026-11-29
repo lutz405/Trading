@@ -47,6 +47,7 @@ SECTIONS = (
     "Feature Engineering",
     "ML Feature Diagnostics",
     "ML Feature Stability Research",
+    "ML Feature Scale Normalization",
     "ML Feature Selection Research",
     "Feature Selection Evidence",
     "Partition Evidence Verification",
@@ -922,6 +923,25 @@ def render_feature_stability_research() -> None:
         f"Investigación {identity['investigation_version']} · "
         f"bundle_sha256 {summary.get('bundle_sha256', '')[:12]}"
     )
+
+
+def render_feature_scale_normalization() -> None:
+    st.header("ML Feature Scale Normalization")
+    st.caption(
+        "Investigación descriptiva de escala vs. comportamiento relativo sobre las "
+        "4315 observaciones de entrenamiento. Solo lectura: no entrena, no predice, "
+        "no consulta validación/test y no autoriza candidatos."
+    )
+    view = service.feature_scale_normalization_view()
+    summary = view["current"]
+    st.metric("Estado", summary.get("status", "NOT_AVAILABLE"))
+    st.metric("Observaciones train", summary.get("n_observations", 0))
+    st.json(summary.get("classifications", {}))
+    st.dataframe(pd.DataFrame(summary.get("rows", [])), use_container_width=True)
+    st.json(summary.get("variants", {}))
+    for item in view["limitations"]:
+        st.caption(item)
+    st.caption(f"bundle_sha256 {summary.get('bundle_sha256', '')[:12]}")
 
 
 def render_feature_selection_research() -> None:
@@ -2282,6 +2302,8 @@ def main() -> None:
         render_ml_feature_diagnostics()
     elif section == "ML Feature Stability Research":
         render_feature_stability_research()
+    elif section == "ML Feature Scale Normalization":
+        render_feature_scale_normalization()
     elif section == "ML Feature Selection Research":
         render_feature_selection_research()
     elif section == "Feature Selection Evidence":
