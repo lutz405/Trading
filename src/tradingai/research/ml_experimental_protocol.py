@@ -16,6 +16,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -432,9 +433,44 @@ class ProtocolStore:
             )
         return self._write(report)
 
-    def _write(self, report: ProtocolReport) -> Path:
-        """Internal writer.  SPE1 READY is only reachable after the SPE1 gate
-        has verified the authorization and the real evidence chain."""
+    def _write(
+        self,
+        report: ProtocolReport,
+        *,
+        authorization: Mapping[str, Any] | None = None,
+        chain_stores: Mapping[str, Any] | None = None,
+        dataset_hash: str | None = None,
+    ) -> Path:
+        """Write boundary: SPE1 READY is verified here, immediately before write.
+
+        Python private naming is not a security mechanism; this method enforces
+        the authorization itself so no caller can bypass the SPE1 gate.
+        """
+
+        if self._is_spe1(report) and report.decision == "READY":
+            # Imported lazily to avoid a module-level cycle: the specification
+            # module imports ProtocolStore from this module.
+            from tradingai.research import ml_first_experiment_specification as spec_core
+
+            if not authorization or not chain_stores or not dict(chain_stores):
+                raise ProtocolError(
+                    "SPE1 READY requiere autorización y chain_stores reales en la escritura"
+                )
+            frozen = report.frozen_design or {}
+            if frozen.get("spec_id") != authorization.get("spec_id"):
+                raise ProtocolError("la autorización no corresponde a esta SPE1")
+            if frozen.get("frozen_hash") != authorization.get("spec_frozen_hash"):
+                raise ProtocolError("el frozen_hash no corresponde a la autorización")
+            result = spec_core.verify_ready_authorization(
+                frozen, authorization,
+                chain_stores=chain_stores,
+                dataset_hash=dataset_hash,
+            )
+            if result.get("status") != "READY":
+                raise ProtocolError(
+                    f"SPE1 READY no autorizado en escritura: "
+                    f"{result.get('reason') or result.get('failed')}"
+                )
         content = _jsonable(report.to_dict())
         payload = {
             "schema_version": SCHEMA_VERSION,
@@ -443,8 +479,6 @@ class ProtocolStore:
             "created_at": datetime.now(UTC).isoformat(),
         }
         path = self._path(self.report_id(report))
-        if path.exists():
-            raise DuplicateProtocolError(f"protocol report already exists: {path.name}")
         path.parent.mkdir(parents=True, exist_ok=True)
         temp_path: Path | None = None
         try:
@@ -456,7 +490,16 @@ class ProtocolStore:
                 handle.write(canonical_bytes(payload))
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp_path, path)
+            # Exclusive hard link publishes the complete file only when the
+            # destination does not exist; unlike os.replace it never overwrites
+            # a concurrent writer.  Windows/NTFS supports hard links.
+            try:
+                os.link(temp_path, path)
+            except FileExistsError as exc:
+                raise DuplicateProtocolError(
+                    f"protocol report already exists: {path.name}"
+                ) from exc
+            temp_path.unlink()
             temp_path = None
         finally:
             if temp_path is not None and temp_path.exists():

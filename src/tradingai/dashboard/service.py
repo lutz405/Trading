@@ -55,6 +55,7 @@ from tradingai.research import ml_feature_engineering as feature_core
 from tradingai.research import ml_feature_evidence_chain as evidence_chain_core
 from tradingai.research import ml_feature_selection as selection_core
 from tradingai.research import ml_feature_selection_evidence as binding_core
+from tradingai.research import ml_feature_stability_research as stability_core
 from tradingai.research import ml_first_experiment_specification as first_spec_core
 from tradingai.research import ml_model_provenance as provenance_core
 from tradingai.research import ml_partition_evidence_verification as partition_verification_core
@@ -1068,6 +1069,29 @@ def feature_diagnostics_view(
         "limitations": (
             "Diagnósticos descriptivos: no miden capacidad predictiva ni rentabilidad.",
             "La vista no entrena, no predice y no persiste resultados.",
+        ),
+    }
+
+
+def feature_stability_research_view(root: Path | None = None) -> dict[str, Any]:
+    """Descriptive train-only stability/redundancy summary; strictly read-only."""
+
+    return {
+        "current": stability_core.investigation_summary(root=root or store_root()),
+        "stored": [],
+        "identity": {
+            "investigation_version": stability_core.INVESTIGATION_VERSION,
+            "statuses": [
+                stability_core.STATUS_OBSERVED,
+                stability_core.STATUS_INSUFFICIENT,
+                stability_core.STATUS_NOT_VERIFIABLE,
+                stability_core.STATUS_NOT_AVAILABLE,
+            ],
+        },
+        "limitations": (
+            "Investigación descriptiva: no entrena, no predice y no persiste artefactos.",
+            "Solo se analiza el segmento de entrenamiento; sin etiquetas ni métricas de validación/test.",
+            "Las propuestas son hipótesis, no candidatos autorizados para SPE1.",
         ),
     }
 

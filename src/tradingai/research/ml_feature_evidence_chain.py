@@ -348,7 +348,11 @@ def verify_chain(
     if expected_spec_id is not None:
         linked_spec = (pf1_payload or {}).get("spec_id") or (fc1 or {}).get("spec_id")
         links["SPEC_BINDING"] = {
-            "status": VERIFIED if linked_spec == expected_spec_id else NOT_VERIFIABLE,
+            "status": (
+                INVALID if linked_spec and linked_spec != expected_spec_id
+                else VERIFIED if linked_spec == expected_spec_id
+                else NOT_VERIFIABLE
+            ),
             "expected": expected_spec_id, "linked": linked_spec,
         }
     statuses = {

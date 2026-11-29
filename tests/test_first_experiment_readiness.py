@@ -96,14 +96,23 @@ def ready(tmp_path: Path, *, instant: str = "CLOSE") -> dict[str, Any]:
     info = fs.describe_dataset(data["clean"], name="synthetic_5m", file_sha256="a" * 64)
     spec = fs.build_specification(dataset=info, frame=data["clean"],
                                   candidate=selection["candidate"])
+    # Bind the preflight to the frozen spec id so the chain can be linked to a
+    # single SPE1 (cross-spec evidence reuse must be detectable).
+    pf_bound = dict(pf1)
+    pf_bound["spec_id"] = spec["spec_id"]
+    pf_bound["result_sha256"] = fctmod.content_sha256({
+        key: value for key, value in pf_bound.items() if key != "result_sha256"
+    })
+    bound_pf_store = pfmod.FeatureCandidatePreflightStore(tmp_path / "pf1_bound")
+    bound_pf_store.save(pf_bound)
     return {
-        **data, "pf_store": pf_store, "pf1": pf1, "spec": spec,
+        **data, "pf_store": bound_pf_store, "pf1": pf_bound, "spec": spec,
         "selection": selection, "info": info, "diag": diag, "fd_store": fd_store,
         "av2_store": av2_store,
         "chain_stores": {
             "fc1_store": fc_store, "fs1_store": data["fs_store"],
             "fb1_store": fb_store, "pv1_store": pv_store,
-            "fd1_store": fd_store, "pf1_store": pf_store, "av2_store": av2_store,
+            "fd1_store": fd_store, "pf1_store": bound_pf_store, "av2_store": av2_store,
         },
     }
 

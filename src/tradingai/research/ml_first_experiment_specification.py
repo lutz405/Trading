@@ -591,6 +591,7 @@ def authorize_ready_spec(
         dataset_hash=dataset_hash or (spec.get("dataset") or {}).get("dataset_hash") or "",
         manifest_hash=candidate.get("feature_manifest_hash") or "",
         require_av2=instant == "OPEN",
+        expected_spec_id=str(spec.get("spec_id") or ""),
         **dict(chain_stores),
     )
     if chain["status"] != evidence_chain.VERIFIED:
@@ -678,21 +679,31 @@ def verify_ready_authorization(
     failed = [key for key, value in bindings.items() if not value]
     if failed:
         return {"status": GATE_INVALID, "failed": failed}
-    if chain_stores is not None:
-        chain = evidence_chain.verify_chain(
-            fc1_id=str(candidate.get("fc1_id")),
-            dataset_hash=str(actual_hash or ""),
-            manifest_hash=str(candidate.get("feature_manifest_hash") or ""),
-            require_av2=str(candidate.get("decision_instant") or "CLOSE").upper() == "OPEN",
-            **dict(chain_stores),
-        )
-        if chain["status"] != evidence_chain.VERIFIED:
-            return {
-                "status": GATE_BLOCKED,
-                "reason": f"verify_chain={chain['status']}",
-            }
-        if content_sha256(chain.get("links") or {}) != payload.get("chain_result_hash"):
-            return _status(GATE_INVALID, "authorization chain_result_hash mismatch")
+    # A valid hash plus matching bindings is not enough: READY always requires
+    # a real, complete chain verified at this moment.  Missing/incomplete stores
+    # are BLOCKED (never READY), while contradictory evidence is INVALID above.
+    if chain_stores is None or not dict(chain_stores):
+        return _status(GATE_BLOCKED, "READY requiere chain_stores reales y no vacíos")
+    if not all(key in chain_stores for key in (
+        "fc1_store", "fs1_store", "fb1_store", "pv1_store",
+        "fd1_store", "pf1_store", "av2_store",
+    )):
+        return _status(GATE_BLOCKED, "chain_stores incompletos")
+    chain = evidence_chain.verify_chain(
+        fc1_id=str(candidate.get("fc1_id")),
+        dataset_hash=str(actual_hash or ""),
+        manifest_hash=str(candidate.get("feature_manifest_hash") or ""),
+        require_av2=str(candidate.get("decision_instant") or "CLOSE").upper() == "OPEN",
+        expected_spec_id=str(spec.get("spec_id") or ""),
+        **dict(chain_stores),
+    )
+    if chain["status"] != evidence_chain.VERIFIED:
+        return {
+            "status": GATE_BLOCKED,
+            "reason": f"verify_chain={chain['status']}",
+        }
+    if content_sha256(chain.get("links") or {}) != payload.get("chain_result_hash"):
+        return _status(GATE_INVALID, "authorization chain_result_hash mismatch")
     return {"status": GATE_READY, "checks": bindings}
 
 
@@ -703,6 +714,7 @@ def persist_specification(
     decision: str = GATE_BLOCKED,
     authorization: Mapping[str, Any] | None = None,
     chain_stores: Mapping[str, Any] | None = None,
+    dataset_hash: str | None = None,
 ) -> Path:
     verification = verify_frozen_spec(spec)
     if verification["status"] != TEMPORAL_VERIFIED:
@@ -721,7 +733,8 @@ def persist_specification(
             raise SpecificationError("READY requiere una cadena de Store no vacía")
         def authorize_at_write() -> dict[str, Any]:
             return verify_ready_authorization(
-                spec, authorization, chain_stores=chain_stores
+                spec, authorization, chain_stores=chain_stores,
+                dataset_hash=dataset_hash or (spec.get("dataset") or {}).get("dataset_hash"),
             )
 
         auth = authorize_at_write()
@@ -731,8 +744,14 @@ def persist_specification(
             )
         # The generic ProtocolStore.save_report deliberately rejects SPE1 READY.
         # Only this gate, after verifying authorization and the real chain, uses
-        # the store's internal writer.  No caller-supplied verifier is accepted.
-        return store._write(build_protocol_report(spec, decision=decision))
+        # the store's write boundary.  The boundary re-verifies immediately
+        # before writing; no caller-supplied verifier or boolean is accepted.
+        return store._write(
+            build_protocol_report(spec, decision=decision),
+            authorization=authorization,
+            chain_stores=chain_stores,
+            dataset_hash=dataset_hash or (spec.get("dataset") or {}).get("dataset_hash"),
+        )
     return store.save_report(build_protocol_report(spec, decision=decision))
 
 

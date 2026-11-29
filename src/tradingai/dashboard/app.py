@@ -46,6 +46,7 @@ SECTIONS = (
     "Statistical Reliability",
     "Feature Engineering",
     "ML Feature Diagnostics",
+    "ML Feature Stability Research",
     "ML Feature Selection Research",
     "Feature Selection Evidence",
     "Partition Evidence Verification",
@@ -890,6 +891,36 @@ def render_ml_feature_diagnostics() -> None:
     st.caption(
         f"Productor {identity['diagnostics_version']} · "
         f"identity_hash {identity['identity_hash'][:12]}"
+    )
+
+
+def render_feature_stability_research() -> None:
+    st.header("ML Feature Stability Research")
+    st.caption(
+        "Investigación descriptiva de estabilidad y redundancia sobre el segmento de "
+        "entrenamiento. Solo lectura: no entrena, no predice, no persiste artefactos "
+        "y no selecciona con datos de validación o test."
+    )
+    view = service.feature_stability_research_view()
+    summary = view["current"]
+    st.metric("Estado de aislamiento", summary.get("isolation_status", "NOT_AVAILABLE"))
+    st.metric("Features analizadas", summary.get("n_features", 0))
+    st.metric("Pares redundantes únicos", summary.get("n_unique_redundant_pairs", 0))
+    st.json(summary.get("classifications", {}))
+    st.dataframe(
+        pd.DataFrame(summary.get("coverage_rows", [])),
+        use_container_width=True,
+    )
+    st.caption(
+        "Propuestas (hipótesis, no candidatos autorizados): "
+        + ", ".join(summary.get("proposal_names", []))
+    )
+    for item in view["limitations"]:
+        st.caption(item)
+    identity = view["identity"]
+    st.caption(
+        f"Investigación {identity['investigation_version']} · "
+        f"bundle_sha256 {summary.get('bundle_sha256', '')[:12]}"
     )
 
 
@@ -2249,6 +2280,8 @@ def main() -> None:
         render_feature_engineering()
     elif section == "ML Feature Diagnostics":
         render_ml_feature_diagnostics()
+    elif section == "ML Feature Stability Research":
+        render_feature_stability_research()
     elif section == "ML Feature Selection Research":
         render_feature_selection_research()
     elif section == "Feature Selection Evidence":
