@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import joblib
 import numpy as np
@@ -11,6 +12,7 @@ import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
+    balanced_accuracy_score,
     brier_score_loss,
     confusion_matrix,
     f1_score,
@@ -108,8 +110,16 @@ def evaluate(model, X, y) -> dict:
             yi = (y == c).astype(int)
             briers.append(brier_score_loss(yi, proba[:, i]))
     brier = float(sum(briers) / len(briers)) if briers else float("nan")
-    metrics = {
+    brier_reason = "no classes present in the evaluated partition" if not briers else None
+    try:
+        loss = float(log_loss(y, proba, labels=classes))
+        loss_reason = None
+    except (ValueError, TypeError, KeyError) as exc:
+        loss = None
+        loss_reason = str(exc)
+    metrics: dict[str, Any] = {
         "accuracy": float(accuracy_score(y, pred)),
+        "balanced_accuracy": float(balanced_accuracy_score(y, pred)),
         "precision": float(
             precision_score(y, pred, average="macro", zero_division=0, labels=classes)
         ),
@@ -117,9 +127,14 @@ def evaluate(model, X, y) -> dict:
         "f1": float(f1_score(y, pred, average="macro", zero_division=0, labels=classes)),
         "confusion_matrix": confusion_matrix(y, pred, labels=classes).tolist(),
         "brier": brier,
-        "log_loss": float(log_loss(y, proba, labels=classes)),
+        "log_loss": loss,
         "classes_present": present,
+        "n_classes_present": len(present),
     }
+    if loss_reason:
+        metrics["log_loss_reason"] = loss_reason
+    if brier_reason and "brier_reason" not in metrics:
+        metrics["brier_reason"] = brier_reason
     adv = compute_advanced(y, proba, labels=classes)
     metrics.update(adv)
     return metrics

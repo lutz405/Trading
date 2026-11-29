@@ -1,4 +1,6 @@
-"""Dashboard subpackage."""
-from .app import load_broker, candlestick_figure, equity_dataframe
+"""Dashboard subpackage for historical research inspection."""
 
-__all__ = ["load_broker", "candlestick_figure", "equity_dataframe"]
+from . import service
+from .app import candlestick_figure, equity_dataframe, load_broker
+
+__all__ = ["candlestick_figure", "equity_dataframe", "load_broker", "service"]

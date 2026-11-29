@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from typing import Any
 
 from tradingai.accounting import (
     execution_price,
@@ -34,12 +35,21 @@ class Trade:
 
 
 class BacktestEngine:
-    def __init__(self, capital: float = 10000.0, fee: float = 0.001, slippage: float = 0.0005, risk_manager=None):
+    def __init__(self, capital: float = 10000.0, fee: float = 0.001, slippage: float = 0.0005, risk_manager=None, exit_fn=None, telemetry: Any | None = None):
         self.initial_capital = validate_number(capital, "capital", positive=True)
         self.fee = validate_number(fee, "fee", nonnegative=True)
         self.slippage = validate_number(slippage, "slippage", nonnegative=True)
         self.risk = risk_manager
+        self.exit_fn = exit_fn
+        self.telemetry = telemetry
         self.reset()
+
+    def _notify(self, event_type: str, **evidence: Any) -> None:
+        """Emit optional telemetry; a no-op when no collector is attached."""
+
+        if self.telemetry is not None:
+            evidence.setdefault("timestamp", getattr(self, "_event_timestamp", None))
+            self.telemetry.emit(event_type, **evidence)
 
     def reset(self):
         self.capital = self.initial_capital
@@ -90,16 +100,32 @@ class BacktestEngine:
             return False
         if pos["side"] == "long":
             if open_price <= pos["stop"]:
+                self._notify("STOP_TRIGGERED", index=idx, reason="gap", observed_open=open_price,
+                             stop=pos["stop"], trade_id=pos.get("trade_id"))
+                self._notify("GAP_EXIT", index=idx, reason="stop", observed_open=open_price,
+                             trade_id=pos.get("trade_id"))
                 self._exit(idx, open_price, "stop")
                 return True
             if open_price >= pos["take"]:
+                self._notify("TAKE_PROFIT_TRIGGERED", index=idx, reason="gap", observed_open=open_price,
+                             take=pos["take"], trade_id=pos.get("trade_id"))
+                self._notify("GAP_EXIT", index=idx, reason="take", observed_open=open_price,
+                             trade_id=pos.get("trade_id"))
                 self._exit(idx, open_price, "take")
                 return True
         else:
             if open_price >= pos["stop"]:
+                self._notify("STOP_TRIGGERED", index=idx, reason="gap", observed_open=open_price,
+                             stop=pos["stop"], trade_id=pos.get("trade_id"))
+                self._notify("GAP_EXIT", index=idx, reason="stop", observed_open=open_price,
+                             trade_id=pos.get("trade_id"))
                 self._exit(idx, open_price, "stop")
                 return True
             if open_price <= pos["take"]:
+                self._notify("TAKE_PROFIT_TRIGGERED", index=idx, reason="gap", observed_open=open_price,
+                             take=pos["take"], trade_id=pos.get("trade_id"))
+                self._notify("GAP_EXIT", index=idx, reason="take", observed_open=open_price,
+                             trade_id=pos.get("trade_id"))
                 self._exit(idx, open_price, "take")
                 return True
         return False
@@ -124,6 +150,7 @@ class BacktestEngine:
             self.collateral += entry_notional
         self.fees_paid += entry_fee
         self.slippage_cost += entry_slip
+        trade_id = f"T{idx:06d}-{side}"
         self.position = {
             "side": side,
             "idx": idx,
@@ -134,7 +161,13 @@ class BacktestEngine:
             "fees": entry_fee,
             "collateral": entry_notional,
             "entry_slip": entry_slip,
+            "trade_id": trade_id,
         }
+        self._notify(
+            "ENTRY_EXECUTED", index=idx, trade_id=trade_id, side=side,
+            entry_price=entry, reference_price=price, quantity=qty, fees=entry_fee,
+            slippage=entry_slip, stop_loss=stop, take_profit=take,
+        )
 
     def _exit(self, idx, price, reason):
         pos = self.position
@@ -176,17 +209,39 @@ class BacktestEngine:
             reason=reason,
         )
         self.trades.append(trade)
+        if self.telemetry is not None:
+            self.telemetry.record_trade(
+                trade,
+                trade_id=pos.get("trade_id") or f"T{pos['idx']:06d}-{side}",
+                initial_capital=self.initial_capital,
+                stop=pos["stop"],
+                take=pos["take"],
+                entry_slip=entry_slip,
+                exit_slip=exit_slip,
+            )
+            self._notify(
+                "POSITION_CLOSED", index=idx,
+                trade_id=pos.get("trade_id") or f"T{pos['idx']:06d}-{side}",
+                reason=reason, exit_price=exit_price, reference_price=price,
+                fees=exit_fee, slippage=exit_slip, gross_pnl=gross, net_pnl=trade.pnl,
+            )
         self.position = None
 
-    def run(self, df, decision_fn):
+    def run(self, df, decision_fn, exit_fn=None):
         self.reset()
         if "open" not in df.columns:
             raise ValueError("missing open column")
+        active_exit_fn = exit_fn if exit_fn is not None else self.exit_fn
         n = len(df)
         for i in range(n):
             row = df.iloc[i]
+            stamp = row["timestamp"] if "timestamp" in df.columns else None
+            self._event_timestamp = str(stamp) if stamp is not None else None
             open_price = float(row["open"])
             valid_open = math.isfinite(open_price) and open_price > 0
+            # Captured before any pending fill: a position opened at this bar's
+            # open must never be closed by a signal produced before its entry.
+            had_position = self.position is not None
             if not valid_open:
                 logger.warning("invalid open at %d; skip pending fill", i)
             elif self.pending is not None and self.position is None:
@@ -195,8 +250,27 @@ class BacktestEngine:
                 self.pending = None
 
             if self.position is not None:
+                # 1. protective gap exits keep their original priority.
                 gap_exit = valid_open and self._exit_gap(i, open_price)
-                if not gap_exit:
+                strategy_exit = False
+                # 2. explicit strategy exit at this bar's open, using a signal
+                #    that was available before this bar.
+                if (
+                    not gap_exit
+                    and had_position
+                    and active_exit_fn is not None
+                    and valid_open
+                    and active_exit_fn(i, row, self)
+                ):
+                    self._notify(
+                        "STRATEGY_EXIT_TRIGGERED", index=i,
+                        trade_id=(self.position or {}).get("trade_id"),
+                        observed_open=open_price,
+                    )
+                    self._exit(i, open_price, "strategy_exit")
+                    strategy_exit = True
+                # 3. original intrabar stop/take logic, unchanged.
+                if not gap_exit and not strategy_exit:
                     pos = self.position
                     high = float(row["high"])
                     low = float(row["low"])
@@ -219,8 +293,18 @@ class BacktestEngine:
                             take_hit = low <= pos["take"]
                         # conservative: if both hit same candle, stop first
                         if stop_hit:
+                            self._notify(
+                                "STOP_TRIGGERED", index=i, reason="intrabar",
+                                stop=pos["stop"], observed_low=low,
+                                trade_id=pos.get("trade_id"),
+                            )
                             self._exit(i, pos["stop"], "stop")
                         elif take_hit:
+                            self._notify(
+                                "TAKE_PROFIT_TRIGGERED", index=i, reason="intrabar",
+                                take=pos["take"], observed_high=high,
+                                trade_id=pos.get("trade_id"),
+                            )
                             self._exit(i, pos["take"], "take")
 
             price = float(row["close"])
@@ -229,12 +313,20 @@ class BacktestEngine:
             equity = self.mark_equity(price)
             self.last_mark = price
             self.equity.append(equity)
+            if self.position is not None:
+                self._notify(
+                    "POSITION_UPDATED", index=i,
+                    trade_id=self.position.get("trade_id"),
+                    mark_price=price, equity=equity,
+                    unrealized_pnl=float(equity - self.initial_capital - self.realized_net_pnl),
+                )
             self.peak = max(self.peak, equity)
             dd = (self.peak - equity) / self.peak if self.peak > 0 else 0.0
             self.max_dd = max(self.max_dd, dd)
 
             if self.position is None:
                 action = decision_fn(i, row, self)
+                self._notify("SIGNAL_RECEIVED", index=i, action=action)
                 if action in ("LONG_SIMULATED", "SHORT_SIMULATED"):
                     price = float(row["close"])
                     side = "long" if action == "LONG_SIMULATED" else "short"
@@ -265,12 +357,25 @@ class BacktestEngine:
                     )
                     qty = sizing.qty
                     if not sizing.ok or qty <= 0:
+                        self._notify(
+                            "ORDER_PENDING", index=i, side=side, quantity=qty,
+                            accepted=False, rejection_reason=sizing.reason,
+                        )
                         self.pending = None
                         continue
+                    self._notify(
+                        "ORDER_PENDING", index=i, side=side, quantity=qty,
+                        accepted=True, stop_loss=stop, take_profit=take,
+                    )
                     self.pending = (side, qty, stop, take)
 
         if self.position is not None:
             last_close = float(df.iloc[-1]["close"])
+            self._notify(
+                "END_OF_DATA_CLOSE", index=n - 1,
+                trade_id=self.position.get("trade_id"),
+                last_close=last_close,
+            )
             self._exit(n - 1, last_close, "end")
         if self.equity:
             self.equity[-1] = self.capital
